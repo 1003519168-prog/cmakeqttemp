@@ -40,7 +40,12 @@ jobs:
           if (-not $exe) { throw "QuickEditQt.exe not found!" }
           New-Item -ItemType Directory -Force -Path dist-win | Out-Null
           Copy-Item $exe.FullName dist-win/
-          & "${{ steps.qt-win.outputs.install-dir }}/bin/windeployqt.exe" --release --no-translations dist-win/QuickEditQt.exe
+          $windeploy = Get-ChildItem -Path "$env:RUNNER_WORKSPACE" -Recurse -Filter "windeployqt.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($windeploy) {
+            & $windeploy.FullName --release --no-translations dist-win/QuickEditQt.exe
+          } else {
+            windeployqt --release --no-translations dist-win/QuickEditQt.exe
+          }
 
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v4
@@ -85,7 +90,6 @@ jobs:
           sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-x11-0
 
       - name: Install Qt6 Host (Linux desktop)
-        id: qt-host
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.7.2'
@@ -95,7 +99,6 @@ jobs:
           cache: true
 
       - name: Install Qt6 for Android (arm64-v8a)
-        id: qt-android
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.7.2'
@@ -107,13 +110,16 @@ jobs:
 
       - name: Configure CMake for Android
         run: |
-          echo "QT_HOST=${{ steps.qt-host.outputs.install-dir }}"
-          echo "QT_ANDROID=${{ steps.qt-android.outputs.install-dir }}"
-          "${{ steps.qt-android.outputs.install-dir }}/bin/qt-cmake" \
+          QT_HOST=$(find "$RUNNER_WORKSPACE" -maxdepth 4 -type d -name "gcc_64" 2>/dev/null | head -n 1)
+          QT_ANDROID=$(find "$RUNNER_WORKSPACE" -maxdepth 4 -type d -name "android_arm64_v8a" 2>/dev/null | head -n 1)
+          echo "QT_HOST=$QT_HOST"
+          echo "QT_ANDROID=$QT_ANDROID"
+          test -x "$QT_ANDROID/bin/qt-cmake" || (echo "qt-cmake not found at $QT_ANDROID/bin/qt-cmake" && exit 1)
+          "$QT_ANDROID/bin/qt-cmake" \
             -B build-android \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DQT_HOST_PATH="${{ steps.qt-host.outputs.install-dir }}" \
+            -DQT_HOST_PATH="$QT_HOST" \
             -DQT_ANDROID_BUILD_ALL_ABIS=FALSE \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT"
