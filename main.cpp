@@ -26,6 +26,8 @@
 #include <QKeySequence>
 #include <QCloseEvent>
 #include <QFontDatabase>
+#include <QPaintEvent>
+#include <QResizeEvent>
 
 // ---------------------------------------------------------------------------
 // 1. Generic Multi-Language Syntax Highlighter
