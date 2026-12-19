@@ -16,6 +16,7 @@
 #include <QStringConverter>
 #include <QMessageBox>
 #include <QMenuBar>
+#include <QAction>
 #include <QToolBar>
 #include <QStatusBar>
 #include <QLabel>
@@ -179,8 +180,8 @@ private:
         m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
         m_rules.append({QRegularExpression(R"(\b(0x[0-9A-Fa-f]+|\d+(\.\d+)?[uUlLfF]*)\b)"), m_numberFmt});
         m_rules.append({QRegularExpression(R"(//[^\n]*)"), m_commentFmt});
-        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE("([^"\\]|\\.)*")RE"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE('([^'\\]|\\.)*')RE"), m_stringFmt});
     }
 
     void addPythonRules() {
@@ -194,23 +195,23 @@ private:
         m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
         m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), m_numberFmt});
         m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
-        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE("([^"\\]|\\.)*")RE"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE('([^'\\]|\\.)*')RE"), m_stringFmt});
     }
 
     void addJsonRules() {
         m_rules.append({QRegularExpression(R"(\b(true|false|null)\b)"), m_keywordFmt});
         m_rules.append({QRegularExpression(R"(\b-?\d+(\.\d+)?([eE][+-]?\d+)?\b)"), m_numberFmt});
-        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*"(?=\s*:))"), m_funcFmt});
+        m_rules.append({QRegularExpression(R"RE("([^"\\]|\\.)*")RE"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE("([^"\\]|\\.)*"(?=\s*:))RE"), m_funcFmt});
     }
 
     void addMarkupRules() {
         m_useHtmlBlockComment = true;
         m_rules.append({QRegularExpression(R"(</?[A-Za-z0-9_:\-]+|/?>)"), m_tagFmt});
         m_rules.append({QRegularExpression(R"(\b[A-Za-z_:][A-Za-z0-9_:\.-]*(?=\s*=))"), m_typeFmt});
-        m_rules.append({QRegularExpression(R"("([^"]*)")"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"('([^']*)')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE("([^"]*)")RE"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE('([^']*)')RE"), m_stringFmt});
     }
 
     void addMarkdownRules() {
@@ -226,8 +227,8 @@ private:
         m_rules.append({QRegularExpression(R"(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^\}]+\})"), m_typeFmt});
         m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), m_numberFmt});
         m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
-        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE("([^"\\]|\\.)*")RE"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"RE('([^'\\]|\\.)*')RE"), m_stringFmt});
     }
 };
 
