@@ -2,7 +2,10 @@
 #include <QMainWindow>
 #include <QPlainTextEdit>
 #include <QPainter>
+#include <QPaintEvent>
+#include <QResizeEvent>
 #include <QTextBlock>
+#include <QTextFormat>
 #include <QSyntaxHighlighter>
 #include <QRegularExpression>
 #include <QTabWidget>
@@ -26,14 +29,13 @@
 #include <QKeySequence>
 #include <QCloseEvent>
 #include <QFontDatabase>
-#include <QPaintEvent>
-#include <QResizeEvent>
+#include <QList>
+#include <QVector>
 
 // ---------------------------------------------------------------------------
-// 1. Generic Multi-Language Syntax Highlighter
+// 1. Generic Multi-Language Syntax Highlighter (no Q_OBJECT needed)
 // ---------------------------------------------------------------------------
 class SimpleHighlighter : public QSyntaxHighlighter {
-    Q_OBJECT
 public:
     explicit SimpleHighlighter(QTextDocument *parent = nullptr)
         : QSyntaxHighlighter(parent) {
@@ -119,7 +121,7 @@ private:
             m_rules.append({QRegularExpression(QStringLiteral("\\b%1\\b").arg(kw)), keywordFmt});
         }
 
-        // Types / capitalized identifiers
+        // Types / capitalized Qt & std identifiers
         m_rules.append({QRegularExpression(R"(\b[Q][A-Z][A-Za-z0-9_]*\b)"), typeFmt});
         m_rules.append({QRegularExpression(R"(\b(std|string|vector|map|size_t|uint\d+_t|int\d+_t)\b)"), typeFmt});
 
@@ -143,10 +145,9 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 2. Code Editor with Line Numbers & Current Line Highlight
+// 2. Code Editor with Line Numbers & Current Line Highlight (no Q_OBJECT)
 // ---------------------------------------------------------------------------
 class CodeEditor : public QPlainTextEdit {
-    Q_OBJECT
 public:
     explicit CodeEditor(QWidget *parent = nullptr) : QPlainTextEdit(parent) {
         m_lineNumberArea = new LineNumberArea(this);
@@ -208,7 +209,7 @@ protected:
         m_lineNumberArea->setGeometry(QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));
     }
 
-private slots:
+private:
     void updateLineNumberAreaWidth(int) {
         setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
     }
@@ -236,7 +237,6 @@ private slots:
             updateLineNumberAreaWidth(0);
     }
 
-private:
     class LineNumberArea : public QWidget {
     public:
         explicit LineNumberArea(CodeEditor *editor) : QWidget(editor), m_editor(editor) {}
@@ -252,17 +252,15 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 3. Main Window (Acode / QuickEdit Clone)
+// 3. Main Window (Acode / QuickEdit Clone, no Q_OBJECT)
 // ---------------------------------------------------------------------------
 class QuickEditWindow : public QMainWindow {
-    Q_OBJECT
 public:
     QuickEditWindow() {
         setWindowTitle("QuickEdit Qt");
         resize(1080, 720);
         applyDarkTheme();
 
-        // Central Tab Widget + Find Bar
         auto *central = new QWidget(this);
         auto *mainLayout = new QVBoxLayout(central);
         mainLayout->setContentsMargins(0, 0, 0, 0);
@@ -276,7 +274,7 @@ public:
         connect(m_tabs, &QTabWidget::currentChanged, this, &QuickEditWindow::updateStatusBar);
         mainLayout->addWidget(m_tabs, 1);
 
-        // Find / Replace Bar (hidden by default)
+        // Find / Replace Bar
         m_findBar = new QWidget(central);
         auto *findLayout = new QHBoxLayout(m_findBar);
         findLayout->setContentsMargins(8, 4, 8, 4);
@@ -307,17 +305,12 @@ public:
 
         setCentralWidget(central);
 
-        // File Explorer Dock
         setupFileExplorer();
-
-        // Menus & Toolbar
         setupMenus();
 
-        // Status Bar
         m_statusLabel = new QLabel("Ln 1, Col 1", this);
         statusBar()->addPermanentWidget(m_statusLabel);
 
-        // Start with one empty tab
         newFile();
     }
 
@@ -343,11 +336,11 @@ private:
     QDockWidget *m_explorerDock = nullptr;
 
     CodeEditor *currentEditor() const {
-        return qobject_cast<CodeEditor *>(m_tabs->currentWidget());
+        return static_cast<CodeEditor *>(m_tabs->currentWidget());
     }
 
     CodeEditor *editorAt(int idx) const {
-        return qobject_cast<CodeEditor *>(m_tabs->widget(idx));
+        return static_cast<CodeEditor *>(m_tabs->widget(idx));
     }
 
     void applyDarkTheme() {
@@ -461,7 +454,6 @@ private:
         return ret != QMessageBox::Cancel;
     }
 
-private slots:
     void newFile() {
         createEditorTab("Untitled");
     }
@@ -586,5 +578,3 @@ int main(int argc, char *argv[]) {
     win.show();
     return app.exec();
 }
-
-#include "main.moc"
