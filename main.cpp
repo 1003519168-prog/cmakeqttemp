@@ -142,7 +142,6 @@ private:
         setCurrentBlockState(0);
         int startIndex = (previousBlockState() != stateId) ? text.indexOf(startRe) : 0;
         while (startIndex >= 0) {
-            // Skip block-comment starts that are already colored as a string literal
             if (previousBlockState() != stateId && format(startIndex).foreground().color() == m_stringFmt.foreground().color()) {
                 startIndex = text.indexOf(startRe, startIndex + 2);
                 continue;
@@ -179,7 +178,6 @@ private:
         m_rules.append({QRegularExpression(R"(^\s*#\s*[a-zA-Z]+)"), m_preprocFmt});
         m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
         m_rules.append({QRegularExpression(R"(\b(0x[0-9A-Fa-f]+|\d+(\.\d+)?[uUlLfF]*)\b)"), m_numberFmt});
-        // Single-line comments before strings so URLs like "https://..." stay green
         m_rules.append({QRegularExpression(R"(//[^\n]*)"), m_commentFmt});
         m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
         m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
@@ -245,7 +243,6 @@ public:
         QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
 #ifdef Q_OS_ANDROID
         font.setPointSize(12);
-        // Disable predictive text / auto-caps so Android keyboards stop fighting code
         setInputMethodHints(Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase | Qt::ImhMultiLine);
 #else
         font.setPointSize(11);
@@ -336,7 +333,6 @@ protected:
             return;
         }
 
-        // Auto-close brackets only (avoids breaking quotes/contractions in comments)
         const QString t = e->text();
         if (t == "(" || t == "[" || t == "{") {
             const QChar open = t[0];
@@ -463,7 +459,6 @@ public:
         newFile();
 
 #ifdef Q_OS_ANDROID
-        // Maximize vertical/horizontal editor space on tablets (especially landscape + keyboard)
         m_explorerDock->hide();
         statusBar()->hide();
 #endif
@@ -557,42 +552,86 @@ private:
 
     void setupMenusAndToolbar() {
         auto *fileMenu = menuBar()->addMenu("&File");
-        auto *actNew     = fileMenu->addAction("New", this, &QuickEditWindow::newFile, QKeySequence::New);
-        auto *actOpen    = fileMenu->addAction("Open", this, &QuickEditWindow::openFile, QKeySequence::Open);
-        auto *actOpenDir = fileMenu->addAction("Folder", this, &QuickEditWindow::openFolder);
-        auto *actSave    = fileMenu->addAction("Save", this, &QuickEditWindow::saveFile, QKeySequence::Save);
-        fileMenu->addAction("Save As...", this, &QuickEditWindow::saveFileAs, QKeySequence::SaveAs);
-        fileMenu->addAction("Close Tab", this, [this]() { closeTab(m_tabs->currentIndex()); }, QKeySequence::Close);
+
+        auto *actNew = fileMenu->addAction("New");
+        actNew->setShortcut(QKeySequence::New);
+        connect(actNew, &QAction::triggered, this, &QuickEditWindow::newFile);
+
+        auto *actOpen = fileMenu->addAction("Open");
+        actOpen->setShortcut(QKeySequence::Open);
+        connect(actOpen, &QAction::triggered, this, &QuickEditWindow::openFile);
+
+        auto *actOpenDir = fileMenu->addAction("Folder");
+        connect(actOpenDir, &QAction::triggered, this, &QuickEditWindow::openFolder);
+
+        auto *actSave = fileMenu->addAction("Save");
+        actSave->setShortcut(QKeySequence::Save);
+        connect(actSave, &QAction::triggered, this, &QuickEditWindow::saveFile);
+
+        auto *actSaveAs = fileMenu->addAction("Save As...");
+        actSaveAs->setShortcut(QKeySequence::SaveAs);
+        connect(actSaveAs, &QAction::triggered, this, &QuickEditWindow::saveFileAs);
+
+        auto *actCloseTab = fileMenu->addAction("Close Tab");
+        actCloseTab->setShortcut(QKeySequence::Close);
+        connect(actCloseTab, &QAction::triggered, this, [this]() { closeTab(m_tabs->currentIndex()); });
+
         fileMenu->addSeparator();
-        fileMenu->addAction("Exit", this, &QWidget::close, QKeySequence::Quit);
+
+        auto *actExit = fileMenu->addAction("Exit");
+        actExit->setShortcut(QKeySequence::Quit);
+        connect(actExit, &QAction::triggered, this, &QWidget::close);
 
         auto *editMenu = menuBar()->addMenu("&Edit");
-        auto *actUndo = editMenu->addAction("Undo", [this]() { if (auto *e = currentEditor()) e->undo(); }, QKeySequence::Undo);
-        auto *actRedo = editMenu->addAction("Redo", [this]() { if (auto *e = currentEditor()) e->redo(); }, QKeySequence::Redo);
+
+        auto *actUndo = editMenu->addAction("Undo");
+        actUndo->setShortcut(QKeySequence::Undo);
+        connect(actUndo, &QAction::triggered, this, [this]() {
+            if (auto *e = currentEditor()) e->undo();
+        });
+
+        auto *actRedo = editMenu->addAction("Redo");
+        actRedo->setShortcut(QKeySequence::Redo);
+        connect(actRedo, &QAction::triggered, this, [this]() {
+            if (auto *e = currentEditor()) e->redo();
+        });
+
         editMenu->addSeparator();
-        auto *actFind = editMenu->addAction("Find", this, [this]() {
+
+        auto *actFind = editMenu->addAction("Find");
+        actFind->setShortcut(QKeySequence::Find);
+        connect(actFind, &QAction::triggered, this, [this]() {
             m_findBar->show();
             m_findInput->setFocus();
             m_findInput->selectAll();
-        }, QKeySequence::Find);
+        });
 
         auto *viewMenu = menuBar()->addMenu("&View");
+
         auto *actFiles = m_explorerDock->toggleViewAction();
         actFiles->setText("Files");
         viewMenu->addAction(actFiles);
-        viewMenu->addAction("Word Wrap", this, [this]() {
+
+        auto *actWrap = viewMenu->addAction("Word Wrap");
+        connect(actWrap, &QAction::triggered, this, [this]() {
             if (auto *e = currentEditor()) {
                 e->setLineWrapMode(e->lineWrapMode() == QPlainTextEdit::NoWrap
                                        ? QPlainTextEdit::WidgetWidth
                                        : QPlainTextEdit::NoWrap);
             }
         });
-        auto *actZoomIn = viewMenu->addAction("A+", this, [this]() {
+
+        auto *actZoomIn = viewMenu->addAction("A+");
+        actZoomIn->setShortcut(QKeySequence::ZoomIn);
+        connect(actZoomIn, &QAction::triggered, this, [this]() {
             if (auto *e = currentEditor()) e->adjustZoom(1);
-        }, QKeySequence::ZoomIn);
-        auto *actZoomOut = viewMenu->addAction("A-", this, [this]() {
+        });
+
+        auto *actZoomOut = viewMenu->addAction("A-");
+        actZoomOut->setShortcut(QKeySequence::ZoomOut);
+        connect(actZoomOut, &QAction::triggered, this, [this]() {
             if (auto *e = currentEditor()) e->adjustZoom(-1);
-        }, QKeySequence::ZoomOut);
+        });
 
         auto *tb = addToolBar("Main");
         tb->setMovable(false);
