@@ -53,7 +53,7 @@ jobs:
           path: dist-win/
 
   # ---------------------------------------------------------------------------
-  # 2. Android Build (Qt6 + Host Tools + Pinned SDK/NDK/JDK)
+  # 2. Android Build (Qt6 + Host Tools + Pinned SDK/NDK/JDK + Full Signing)
   # ---------------------------------------------------------------------------
   build-android:
     name: Build Android (APK)
@@ -124,7 +124,9 @@ jobs:
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
             -DANDROID_PLATFORM=android-34 \
-            -DQT_ANDROID_COMPILE_SDK_VERSION=34
+            -DQT_ANDROID_COMPILE_SDK_VERSION=34 \
+            -DQT_ANDROID_TARGET_SDK_VERSION=34 \
+            -DQT_ANDROID_MIN_SDK_VERSION=23
 
       - name: Build Android APK
         run: |
@@ -133,12 +135,38 @@ jobs:
             cmake --build build-android --target apk --parallel
           fi
 
-      - name: Stage APK
+      - name: Sign (v1/v2/v3), Verify & Stage APK
         run: |
           mkdir -p dist-android
-          find build-android -name "*.apk" -exec cp {} dist-android/ \;
+          UNSIGNED_APK=$(find build-android -name "*unsigned*.apk" | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(find build-android -name "*.apk" | head -n 1)
+          fi
+          echo "Signing: $UNSIGNED_APK"
+
+          keytool -genkeypair -v \
+            -keystore temp.keystore \
+            -alias quickedit \
+            -keyalg RSA -keysize 2048 \
+            -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=QuickEditQt, O=Dev, C=US"
+
+          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          "$BT/zipalign" -f -p 4 "$UNSIGNED_APK" dist-android/QuickEditQt-aligned.apk
+          "$BT/apksigner" sign \
+            --ks temp.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out dist-android/QuickEditQt-signed.apk \
+            dist-android/QuickEditQt-aligned.apk
+
+          "$BT/apksigner" verify --verbose dist-android/QuickEditQt-signed.apk
+          rm -f dist-android/QuickEditQt-aligned.apk temp.keystore
           ls -la dist-android/
-          test -n "$(ls -A dist-android)" || (echo "No APK found!" && exit 1)
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4
