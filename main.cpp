@@ -142,6 +142,11 @@ private:
         setCurrentBlockState(0);
         int startIndex = (previousBlockState() != stateId) ? text.indexOf(startRe) : 0;
         while (startIndex >= 0) {
+            // Skip block-comment starts that are already colored as a string literal
+            if (previousBlockState() != stateId && format(startIndex).foreground().color() == m_stringFmt.foreground().color()) {
+                startIndex = text.indexOf(startRe, startIndex + 2);
+                continue;
+            }
             auto match = endRe.match(text, startIndex);
             int endIndex = match.capturedStart();
             int len = 0;
@@ -174,9 +179,10 @@ private:
         m_rules.append({QRegularExpression(R"(^\s*#\s*[a-zA-Z]+)"), m_preprocFmt});
         m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
         m_rules.append({QRegularExpression(R"(\b(0x[0-9A-Fa-f]+|\d+(\.\d+)?[uUlLfF]*)\b)"), m_numberFmt});
+        // Single-line comments before strings so URLs like "https://..." stay green
+        m_rules.append({QRegularExpression(R"(//[^\n]*)"), m_commentFmt});
         m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
         m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"(//[^\n]*)"), m_commentFmt});
     }
 
     void addPythonRules() {
@@ -189,9 +195,9 @@ private:
         m_rules.append({QRegularExpression(R"(^\s*@[A-Za-z0-9_\.]+)"), m_preprocFmt});
         m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
         m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), m_numberFmt});
+        m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
         m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
         m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
     }
 
     void addJsonRules() {
@@ -221,14 +227,14 @@ private:
         m_rules.append({QRegularExpression(R"(^\s*[A-Za-z0-9_\-\.]+(?=\s*[:=]))"), m_funcFmt});
         m_rules.append({QRegularExpression(R"(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^\}]+\})"), m_typeFmt});
         m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), m_numberFmt});
+        m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
         m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
         m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
-        m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
     }
 };
 
 // ---------------------------------------------------------------------------
-// 2. Code Editor: Line Numbers, Auto-Indent, Smart Pairs, Android IME Fix
+// 2. Code Editor: Line Numbers, Auto-Indent, Bracket Pairs, Android IME Fix
 // ---------------------------------------------------------------------------
 class CodeEditor : public QPlainTextEdit {
 public:
@@ -330,13 +336,11 @@ protected:
             return;
         }
 
+        // Auto-close brackets only (avoids breaking quotes/contractions in comments)
         const QString t = e->text();
-        if (t == "(" || t == "[" || t == "{" || t == "\"" || t == "'") {
+        if (t == "(" || t == "[" || t == "{") {
             const QChar open = t[0];
-            QChar close = open;
-            if (open == '(') close = ')';
-            else if (open == '[') close = ']';
-            else if (open == '{') close = '}';
+            const QChar close = (open == '(') ? ')' : (open == '[') ? ']' : '}';
 
             QPlainTextEdit::keyPressEvent(e);
             QTextCursor cur = textCursor();
@@ -627,7 +631,7 @@ private:
     bool maybeSave(int idx) {
         auto *ed = editorAt(idx);
         if (!ed || !ed->document()->isModified()) return true;
-        QString label = m_tabs->tabText(idx).remove("● ");
+        QString label = ed->filePath.isEmpty() ? "Untitled" : QFileInfo(ed->filePath).fileName();
         auto ret = QMessageBox::warning(
             this, "Unsaved Changes",
             QStringLiteral("Save changes to \"%1\"?").arg(label),
@@ -755,9 +759,13 @@ private:
         auto *ed = currentEditor();
         QString needle = m_findInput->text();
         if (!ed || needle.isEmpty()) return;
-        QString text = ed->toPlainText();
-        text.replace(needle, m_replaceInput->text());
-        ed->setPlainText(text);
+        QTextCursor cur = ed->textCursor();
+        cur.beginEditBlock();
+        ed->moveCursor(QTextCursor::Start);
+        while (ed->find(needle)) {
+            ed->textCursor().insertText(m_replaceInput->text());
+        }
+        cur.endEditBlock();
     }
 
     void updateStatusBar() {
