@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QKeyEvent>
 #include <QTextBlock>
 #include <QTextFormat>
 #include <QSyntaxHighlighter>
@@ -12,6 +13,7 @@
 #include <QFileDialog>
 #include <QFile>
 #include <QTextStream>
+#include <QStringConverter>
 #include <QMessageBox>
 #include <QMenuBar>
 #include <QToolBar>
@@ -29,23 +31,47 @@
 #include <QKeySequence>
 #include <QCloseEvent>
 #include <QFontDatabase>
+#include <QScroller>
+#include <QStandardPaths>
 #include <QList>
 #include <QVector>
 
 // ---------------------------------------------------------------------------
-// 1. Generic Multi-Language Syntax Highlighter (no Q_OBJECT needed)
+// 1. Extension-Aware Multi-Language Syntax Highlighter (no Q_OBJECT)
 // ---------------------------------------------------------------------------
 class SimpleHighlighter : public QSyntaxHighlighter {
 public:
     explicit SimpleHighlighter(QTextDocument *parent = nullptr)
         : QSyntaxHighlighter(parent) {
-        initRules();
+        buildPalette();
+        setExtension("cpp");
     }
 
     void setExtension(const QString &ext) {
-        m_ext = ext.toLower();
+        QString e = ext.toLower();
+        if (e == m_ext && !m_rules.isEmpty()) return;
+        m_ext = e;
+        m_rules.clear();
+        m_useCBlockComment = false;
+        m_useHtmlBlockComment = false;
+
+        if (e == "py" || e == "pyw") {
+            addPythonRules();
+        } else if (e == "json") {
+            addJsonRules();
+        } else if (e == "html" || e == "htm" || e == "xml" || e == "svg" || e == "ui") {
+            addMarkupRules();
+        } else if (e == "md" || e == "markdown") {
+            addMarkdownRules();
+        } else if (e == "sh" || e == "bash" || e == "yml" || e == "yaml" || e == "toml" || e == "ini") {
+            addConfigShellRules();
+        } else {
+            addCLikeRules();
+        }
         rehighlight();
     }
+
+    QString extension() const { return m_ext; }
 
 protected:
     void highlightBlock(const QString &text) override {
@@ -56,24 +82,13 @@ protected:
                 setFormat(match.capturedStart(), match.capturedLength(), rule.format);
             }
         }
-        // Multi-line C-style comment /* ... */
-        setCurrentBlockState(0);
-        int startIndex = 0;
-        if (previousBlockState() != 1)
-            startIndex = text.indexOf(m_commentStart);
 
-        while (startIndex >= 0) {
-            auto match = m_commentEnd.match(text, startIndex);
-            int endIndex = match.capturedStart();
-            int commentLength = 0;
-            if (endIndex == -1) {
-                setCurrentBlockState(1);
-                commentLength = text.length() - startIndex;
-            } else {
-                commentLength = endIndex - startIndex + match.capturedLength();
-            }
-            setFormat(startIndex, commentLength, m_commentFormat);
-            startIndex = text.indexOf(m_commentStart, startIndex + commentLength);
+        if (m_useCBlockComment) {
+            highlightMultiLine(text, m_cCommentStart, m_cCommentEnd, m_commentFmt, 1);
+        } else if (m_useHtmlBlockComment) {
+            highlightMultiLine(text, m_htmlCommentStart, m_htmlCommentEnd, m_commentFmt, 2);
+        } else {
+            setCurrentBlockState(0);
         }
     }
 
@@ -82,70 +97,138 @@ private:
         QRegularExpression pattern;
         QTextCharFormat format;
     };
+
     QVector<Rule> m_rules;
     QString m_ext;
-    QRegularExpression m_commentStart{R"(/\*)"};
-    QRegularExpression m_commentEnd{R"(\*/)"};
-    QTextCharFormat m_commentFormat;
+    bool m_useCBlockComment = false;
+    bool m_useHtmlBlockComment = false;
 
-    void initRules() {
-        auto makeFmt = [](const QString &color, bool bold = false, bool italic = false) {
-            QTextCharFormat fmt;
-            fmt.setForeground(QColor(color));
-            if (bold) fmt.setFontWeight(QFont::Bold);
-            if (italic) fmt.setFontItalic(true);
-            return fmt;
-        };
+    QRegularExpression m_cCommentStart{R"(/\*)"};
+    QRegularExpression m_cCommentEnd{R"(\*/)"};
+    QRegularExpression m_htmlCommentStart{R"(<!--)"};
+    QRegularExpression m_htmlCommentEnd{R"(-->)"};
 
-        auto keywordFmt  = makeFmt("#C678DD", true);  // Purple
-        auto typeFmt     = makeFmt("#E5C07B");        // Yellow
-        auto stringFmt   = makeFmt("#98C379");        // Green
-        auto numberFmt   = makeFmt("#D19A66");        // Orange
-        auto funcFmt     = makeFmt("#61AFEF");        // Blue
-        auto preprocFmt  = makeFmt("#56B6C2");        // Cyan
-        m_commentFormat  = makeFmt("#5C6370", false, true); // Grey
+    QTextCharFormat m_keywordFmt, m_typeFmt, m_stringFmt, m_numberFmt;
+    QTextCharFormat m_funcFmt, m_preprocFmt, m_commentFmt, m_tagFmt, m_headingFmt;
 
-        const QStringList keywords = {
-            "alignas","alignof","and","auto","bool","break","case","catch","char",
-            "class","const","constexpr","continue","def","default","delete","do",
-            "double","elif","else","enum","except","explicit","export","extends",
-            "extern","false","finally","float","for","friend","from","function",
-            "goto","if","implements","import","in","inline","int","interface","is",
-            "lambda","let","long","namespace","new","noexcept","None","not","null",
-            "nullptr","operator","or","override","pass","private","protected","public",
-            "raise","return","short","signed","sizeof","static","struct","switch",
-            "template","this","throw","true","True","False","try","typedef","typename",
-            "union","unsigned","using","var","virtual","void","volatile","while","with"
-        };
-        for (const auto &kw : keywords) {
-            m_rules.append({QRegularExpression(QStringLiteral("\\b%1\\b").arg(kw)), keywordFmt});
+    static QTextCharFormat makeFmt(const QString &color, bool bold = false, bool italic = false) {
+        QTextCharFormat fmt;
+        fmt.setForeground(QColor(color));
+        if (bold) fmt.setFontWeight(QFont::Bold);
+        if (italic) fmt.setFontItalic(true);
+        return fmt;
+    }
+
+    void buildPalette() {
+        m_keywordFmt = makeFmt("#C678DD", true);
+        m_typeFmt    = makeFmt("#E5C07B");
+        m_stringFmt  = makeFmt("#98C379");
+        m_numberFmt  = makeFmt("#D19A66");
+        m_funcFmt    = makeFmt("#61AFEF");
+        m_preprocFmt = makeFmt("#56B6C2");
+        m_commentFmt = makeFmt("#5C6370", false, true);
+        m_tagFmt     = makeFmt("#E06C75");
+        m_headingFmt = makeFmt("#61AFEF", true);
+    }
+
+    void addKeywords(const QStringList &kws) {
+        for (const auto &kw : kws) {
+            m_rules.append({QRegularExpression(QStringLiteral("\\b%1\\b").arg(kw)), m_keywordFmt});
         }
+    }
 
-        // Types / capitalized Qt & std identifiers
-        m_rules.append({QRegularExpression(R"(\b[Q][A-Z][A-Za-z0-9_]*\b)"), typeFmt});
-        m_rules.append({QRegularExpression(R"(\b(std|string|vector|map|size_t|uint\d+_t|int\d+_t)\b)"), typeFmt});
+    void highlightMultiLine(const QString &text, const QRegularExpression &startRe,
+                            const QRegularExpression &endRe, const QTextCharFormat &fmt, int stateId) {
+        setCurrentBlockState(0);
+        int startIndex = (previousBlockState() != stateId) ? text.indexOf(startRe) : 0;
+        while (startIndex >= 0) {
+            auto match = endRe.match(text, startIndex);
+            int endIndex = match.capturedStart();
+            int len = 0;
+            if (endIndex == -1) {
+                setCurrentBlockState(stateId);
+                len = text.length() - startIndex;
+            } else {
+                len = endIndex - startIndex + match.capturedLength();
+            }
+            setFormat(startIndex, len, fmt);
+            startIndex = text.indexOf(startRe, startIndex + len);
+        }
+    }
 
-        // Preprocessor & decorators
-        m_rules.append({QRegularExpression(R"(^\s*(#\s*[a-zA-Z]+|@[A-Za-z0-9_]+))"), preprocFmt});
+    void addCLikeRules() {
+        m_useCBlockComment = true;
+        addKeywords({
+            "alignas","alignof","auto","bool","break","case","catch","char","class",
+            "const","constexpr","continue","default","delete","do","double","else",
+            "enum","explicit","export","extends","extern","false","final","finally",
+            "float","for","friend","function","goto","if","implements","import","in",
+            "inline","int","interface","let","long","namespace","new","noexcept","null",
+            "nullptr","operator","override","package","private","protected","public",
+            "return","short","signed","sizeof","static","struct","switch","template",
+            "this","throw","true","try","typedef","typename","union","unsigned","using",
+            "var","virtual","void","volatile","while","async","await","fun","val"
+        });
+        m_rules.append({QRegularExpression(R"(\b[Q][A-Z][A-Za-z0-9_]*\b)"), m_typeFmt});
+        m_rules.append({QRegularExpression(R"(\b(std|string|vector|map|size_t|uint\d+_t|int\d+_t|String|Object|List)\b)"), m_typeFmt});
+        m_rules.append({QRegularExpression(R"(^\s*#\s*[a-zA-Z]+)"), m_preprocFmt});
+        m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
+        m_rules.append({QRegularExpression(R"(\b(0x[0-9A-Fa-f]+|\d+(\.\d+)?[uUlLfF]*)\b)"), m_numberFmt});
+        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"(//[^\n]*)"), m_commentFmt});
+    }
 
-        // Functions
-        m_rules.append({QRegularExpression(R"(\b[A-Za-z0-9_]+(?=\s*\())"), funcFmt});
+    void addPythonRules() {
+        addKeywords({
+            "and","as","assert","async","await","break","class","continue","def","del",
+            "elif","else","except","False","finally","for","from","global","if","import",
+            "in","is","lambda","None","nonlocal","not","or","pass","raise","return",
+            "True","try","while","with","yield","match","case"
+        });
+        m_rules.append({QRegularExpression(R"(^\s*@[A-Za-z0-9_\.]+)"), m_preprocFmt});
+        m_rules.append({QRegularExpression(R"(\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\())"), m_funcFmt});
+        m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), m_numberFmt});
+        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
+    }
 
-        // Numbers
-        m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), numberFmt});
+    void addJsonRules() {
+        m_rules.append({QRegularExpression(R"(\b(true|false|null)\b)"), m_keywordFmt});
+        m_rules.append({QRegularExpression(R"(\b-?\d+(\.\d+)?([eE][+-]?\d+)?\b)"), m_numberFmt});
+        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*"(?=\s*:))"), m_funcFmt});
+    }
 
-        // Strings (single & double quoted)
-        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), stringFmt});
-        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), stringFmt});
+    void addMarkupRules() {
+        m_useHtmlBlockComment = true;
+        m_rules.append({QRegularExpression(R"(</?[A-Za-z0-9_:\-]+|/?>)"), m_tagFmt});
+        m_rules.append({QRegularExpression(R"(\b[A-Za-z_:][A-Za-z0-9_:\.-]*(?=\s*=))"), m_typeFmt});
+        m_rules.append({QRegularExpression(R"("([^"]*)")"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"('([^']*)')"), m_stringFmt});
+    }
 
-        // Single-line comments (// and # for py/sh/yaml)
-        m_rules.append({QRegularExpression(R"(//[^\n]*)"), m_commentFormat});
-        m_rules.append({QRegularExpression(R"(#(?![ \t]*(include|define|ifdef|ifndef|endif|pragma|if|else|elif))[^\n]*)"), m_commentFormat});
+    void addMarkdownRules() {
+        m_rules.append({QRegularExpression(R"(^#{1,6}\s+.*$)"), m_headingFmt});
+        m_rules.append({QRegularExpression(R"(`[^`]+`)"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"(\*\*[^\*]+\*\*)"), m_typeFmt});
+        m_rules.append({QRegularExpression(R"(\*[^\*]+\*)"), m_keywordFmt});
+    }
+
+    void addConfigShellRules() {
+        addKeywords({"if","then","else","elif","fi","for","do","done","while","case","esac","function","return","export","true","false"});
+        m_rules.append({QRegularExpression(R"(^\s*[A-Za-z0-9_\-\.]+(?=\s*[:=]))"), m_funcFmt});
+        m_rules.append({QRegularExpression(R"(\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^\}]+\})"), m_typeFmt});
+        m_rules.append({QRegularExpression(R"(\b\d+(\.\d+)?\b)"), m_numberFmt});
+        m_rules.append({QRegularExpression(R"("([^"\\]|\\.)*")"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"('([^'\\]|\\.)*')"), m_stringFmt});
+        m_rules.append({QRegularExpression(R"(#[^\n]*)"), m_commentFmt});
     }
 };
 
 // ---------------------------------------------------------------------------
-// 2. Code Editor with Line Numbers & Current Line Highlight (no Q_OBJECT)
+// 2. Code Editor: Line Numbers, Auto-Indent, Smart Pairs, Android IME Fix
 // ---------------------------------------------------------------------------
 class CodeEditor : public QPlainTextEdit {
 public:
@@ -154,9 +237,15 @@ public:
         m_highlighter = new SimpleHighlighter(document());
 
         QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+#ifdef Q_OS_ANDROID
+        font.setPointSize(12);
+        // Disable predictive text / auto-caps so Android keyboards stop fighting code
+        setInputMethodHints(Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase | Qt::ImhMultiLine);
+#else
         font.setPointSize(11);
+#endif
         setFont(font);
-        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
+        updateTabStop();
         setLineWrapMode(QPlainTextEdit::NoWrap);
 
         connect(this, &CodeEditor::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
@@ -167,11 +256,21 @@ public:
         highlightCurrentLine();
     }
 
+    void adjustZoom(int delta) {
+        QFont f = font();
+        int next = qBound(7, f.pointSize() + delta, 32);
+        f.setPointSize(next);
+        setFont(f);
+        updateTabStop();
+        updateLineNumberAreaWidth(0);
+        m_lineNumberArea->update();
+    }
+
     int lineNumberAreaWidth() const {
         int digits = 1;
         int max = qMax(1, blockCount());
         while (max >= 10) { max /= 10; ++digits; }
-        return 12 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+        return 14 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
     }
 
     void lineNumberAreaPaintEvent(QPaintEvent *event) {
@@ -182,13 +281,12 @@ public:
         int blockNumber = block.blockNumber();
         int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
         int bottom = top + qRound(blockBoundingRect(block).height());
+        int currentBlock = textCursor().blockNumber();
 
         while (block.isValid() && top <= event->rect().bottom()) {
             if (block.isVisible() && bottom >= event->rect().top()) {
                 QString number = QString::number(blockNumber + 1);
-                painter.setPen(blockNumber == textCursor().blockNumber()
-                                   ? QColor("#ABB2BF")
-                                   : QColor("#4B5263"));
+                painter.setPen(blockNumber == currentBlock ? QColor("#ABB2BF") : QColor("#4B5263"));
                 painter.drawText(0, top, m_lineNumberArea->width() - 6,
                                  fontMetrics().height(), Qt::AlignRight, number);
             }
@@ -209,7 +307,53 @@ protected:
         m_lineNumberArea->setGeometry(QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));
     }
 
+    void keyPressEvent(QKeyEvent *e) override {
+        if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+            QTextCursor cur = textCursor();
+            QString line = cur.block().text();
+            QString indent;
+            for (QChar ch : line) {
+                if (ch == ' ' || ch == '\t') indent.append(ch);
+                else break;
+            }
+            QString trimmed = line.left(cur.positionInBlock()).trimmed();
+            if (trimmed.endsWith('{') || trimmed.endsWith(':')) {
+                indent.append("    ");
+            }
+            QPlainTextEdit::keyPressEvent(e);
+            insertPlainText(indent);
+            return;
+        }
+
+        if (e->key() == Qt::Key_Tab && e->modifiers() == Qt::NoModifier) {
+            insertPlainText("    ");
+            return;
+        }
+
+        const QString t = e->text();
+        if (t == "(" || t == "[" || t == "{" || t == "\"" || t == "'") {
+            const QChar open = t[0];
+            QChar close = open;
+            if (open == '(') close = ')';
+            else if (open == '[') close = ']';
+            else if (open == '{') close = '}';
+
+            QPlainTextEdit::keyPressEvent(e);
+            QTextCursor cur = textCursor();
+            cur.insertText(QString(close));
+            cur.movePosition(QTextCursor::Left);
+            setTextCursor(cur);
+            return;
+        }
+
+        QPlainTextEdit::keyPressEvent(e);
+    }
+
 private:
+    void updateTabStop() {
+        setTabStopDistance(fontMetrics().horizontalAdvance(' ') * 4);
+    }
+
     void updateLineNumberAreaWidth(int) {
         setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
     }
@@ -252,13 +396,13 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 3. Main Window (Acode / QuickEdit Clone, no Q_OBJECT)
+// 3. Main Window (QuickEdit / Acode Clone, no Q_OBJECT)
 // ---------------------------------------------------------------------------
 class QuickEditWindow : public QMainWindow {
 public:
     QuickEditWindow() {
         setWindowTitle("QuickEdit Qt");
-        resize(1080, 720);
+        resize(1120, 740);
         applyDarkTheme();
 
         auto *central = new QWidget(this);
@@ -270,6 +414,7 @@ public:
         m_tabs->setTabsClosable(true);
         m_tabs->setMovable(true);
         m_tabs->setDocumentMode(true);
+        m_tabs->setElideMode(Qt::ElideMiddle);
         connect(m_tabs, &QTabWidget::tabCloseRequested, this, &QuickEditWindow::closeTab);
         connect(m_tabs, &QTabWidget::currentChanged, this, &QuickEditWindow::updateStatusBar);
         mainLayout->addWidget(m_tabs, 1);
@@ -277,7 +422,7 @@ public:
         // Find / Replace Bar
         m_findBar = new QWidget(central);
         auto *findLayout = new QHBoxLayout(m_findBar);
-        findLayout->setContentsMargins(8, 4, 8, 4);
+        findLayout->setContentsMargins(6, 4, 6, 4);
         m_findInput = new QLineEdit(m_findBar);
         m_findInput->setPlaceholderText("Find...");
         m_replaceInput = new QLineEdit(m_findBar);
@@ -286,7 +431,7 @@ public:
         auto *btnReplace = new QPushButton("Replace", m_findBar);
         auto *btnReplaceAll = new QPushButton("All", m_findBar);
         auto *btnCloseFind = new QPushButton("✕", m_findBar);
-        btnCloseFind->setFixedWidth(28);
+        btnCloseFind->setFixedWidth(34);
 
         findLayout->addWidget(m_findInput);
         findLayout->addWidget(m_replaceInput);
@@ -306,12 +451,18 @@ public:
         setCentralWidget(central);
 
         setupFileExplorer();
-        setupMenus();
+        setupMenusAndToolbar();
 
         m_statusLabel = new QLabel("Ln 1, Col 1", this);
         statusBar()->addPermanentWidget(m_statusLabel);
 
         newFile();
+
+#ifdef Q_OS_ANDROID
+        // Maximize vertical/horizontal editor space on tablets (especially landscape + keyboard)
+        m_explorerDock->hide();
+        statusBar()->hide();
+#endif
     }
 
 protected:
@@ -336,28 +487,43 @@ private:
     QDockWidget *m_explorerDock = nullptr;
 
     CodeEditor *currentEditor() const {
-        return static_cast<CodeEditor *>(m_tabs->currentWidget());
+        int idx = m_tabs->currentIndex();
+        return idx >= 0 ? static_cast<CodeEditor *>(m_tabs->widget(idx)) : nullptr;
     }
 
     CodeEditor *editorAt(int idx) const {
-        return static_cast<CodeEditor *>(m_tabs->widget(idx));
+        return (idx >= 0 && idx < m_tabs->count())
+                   ? static_cast<CodeEditor *>(m_tabs->widget(idx))
+                   : nullptr;
+    }
+
+    QString defaultBrowseDir() const {
+        QString docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+        return docs.isEmpty() ? QDir::homePath() : docs;
     }
 
     void applyDarkTheme() {
         setStyleSheet(R"(
             QMainWindow, QWidget { background: #282C34; color: #ABB2BF; }
             QPlainTextEdit { background: #282C34; color: #ABB2BF; border: none; selection-background-color: #3E4451; }
-            QMenuBar, QToolBar { background: #21252B; border-bottom: 1px solid #181A1F; }
+            QMenuBar, QToolBar { background: #21252B; border-bottom: 1px solid #181A1F; spacing: 4px; padding: 1px; }
+            QToolButton { padding: 4px 8px; border-radius: 4px; color: #E5E9F0; }
+            QToolButton:hover { background: #3E4451; }
             QMenuBar::item:selected, QMenu::item:selected { background: #3E4451; }
             QMenu { background: #21252B; border: 1px solid #181A1F; }
-            QTabBar::tab { background: #21252B; color: #7F848E; padding: 6px 14px; border-right: 1px solid #181A1F; }
+            QTabBar::tab { background: #21252B; color: #7F848E; padding: 6px 12px; border-right: 1px solid #181A1F; }
             QTabBar::tab:selected { background: #282C34; color: #E5E9F0; border-top: 2px solid #61AFEF; }
             QTreeView { background: #21252B; border: none; }
+            QTreeView::item { padding: 4px; }
             QTreeView::item:selected { background: #323842; color: #FFFFFF; }
-            QLineEdit { background: #1B1D23; color: #ABB2BF; border: 1px solid #3E4451; padding: 4px; }
-            QPushButton { background: #3E4451; color: #E5E9F0; border: none; padding: 4px 10px; }
+            QLineEdit { background: #1B1D23; color: #ABB2BF; border: 1px solid #3E4451; padding: 5px; border-radius: 4px; }
+            QPushButton { background: #3E4451; color: #E5E9F0; border: none; padding: 5px 10px; border-radius: 4px; }
             QPushButton:hover { background: #4B5263; }
             QStatusBar { background: #21252B; color: #9DA5B4; border-top: 1px solid #181A1F; }
+            QScrollBar:vertical { background: #21252B; width: 10px; margin: 0; }
+            QScrollBar::handle:vertical { background: #4B5263; min-height: 28px; border-radius: 5px; }
+            QScrollBar:horizontal { background: #21252B; height: 10px; margin: 0; }
+            QScrollBar::handle:horizontal { background: #4B5263; min-width: 28px; border-radius: 5px; }
         )");
     }
 
@@ -366,15 +532,17 @@ private:
         m_explorerDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
 
         m_fsModel = new QFileSystemModel(this);
-        m_fsModel->setRootPath(QDir::homePath());
+        QString startDir = defaultBrowseDir();
+        m_fsModel->setRootPath(startDir);
 
         m_treeView = new QTreeView(m_explorerDock);
         m_treeView->setModel(m_fsModel);
-        m_treeView->setRootIndex(m_fsModel->index(QDir::homePath()));
+        m_treeView->setRootIndex(m_fsModel->index(startDir));
         for (int i = 1; i < 4; ++i) m_treeView->hideColumn(i);
         m_treeView->setHeaderHidden(true);
+        QScroller::grabGesture(m_treeView->viewport(), QScroller::TouchGesture);
 
-        connect(m_treeView, &QTreeView::doubleClicked, this, [this](const QModelIndex &idx) {
+        connect(m_treeView, &QTreeView::clicked, this, [this](const QModelIndex &idx) {
             QString path = m_fsModel->filePath(idx);
             if (QFileInfo(path).isFile()) openFilePath(path);
         });
@@ -383,11 +551,11 @@ private:
         addDockWidget(Qt::LeftDockWidgetArea, m_explorerDock);
     }
 
-    void setupMenus() {
+    void setupMenusAndToolbar() {
         auto *fileMenu = menuBar()->addMenu("&File");
         auto *actNew     = fileMenu->addAction("New", this, &QuickEditWindow::newFile, QKeySequence::New);
-        auto *actOpen    = fileMenu->addAction("Open File...", this, &QuickEditWindow::openFile, QKeySequence::Open);
-        auto *actOpenDir = fileMenu->addAction("Open Folder...", this, &QuickEditWindow::openFolder);
+        auto *actOpen    = fileMenu->addAction("Open", this, &QuickEditWindow::openFile, QKeySequence::Open);
+        auto *actOpenDir = fileMenu->addAction("Folder", this, &QuickEditWindow::openFolder);
         auto *actSave    = fileMenu->addAction("Save", this, &QuickEditWindow::saveFile, QKeySequence::Save);
         fileMenu->addAction("Save As...", this, &QuickEditWindow::saveFileAs, QKeySequence::SaveAs);
         fileMenu->addAction("Close Tab", this, [this]() { closeTab(m_tabs->currentIndex()); }, QKeySequence::Close);
@@ -395,31 +563,47 @@ private:
         fileMenu->addAction("Exit", this, &QWidget::close, QKeySequence::Quit);
 
         auto *editMenu = menuBar()->addMenu("&Edit");
-        editMenu->addAction("Undo", [this]() { if (auto *e = currentEditor()) e->undo(); }, QKeySequence::Undo);
-        editMenu->addAction("Redo", [this]() { if (auto *e = currentEditor()) e->redo(); }, QKeySequence::Redo);
+        auto *actUndo = editMenu->addAction("Undo", [this]() { if (auto *e = currentEditor()) e->undo(); }, QKeySequence::Undo);
+        auto *actRedo = editMenu->addAction("Redo", [this]() { if (auto *e = currentEditor()) e->redo(); }, QKeySequence::Redo);
         editMenu->addSeparator();
-        editMenu->addAction("Find / Replace", this, [this]() {
+        auto *actFind = editMenu->addAction("Find", this, [this]() {
             m_findBar->show();
             m_findInput->setFocus();
             m_findInput->selectAll();
         }, QKeySequence::Find);
 
         auto *viewMenu = menuBar()->addMenu("&View");
-        viewMenu->addAction(m_explorerDock->toggleViewAction());
-        viewMenu->addAction("Toggle Word Wrap", this, [this]() {
+        auto *actFiles = m_explorerDock->toggleViewAction();
+        actFiles->setText("Files");
+        viewMenu->addAction(actFiles);
+        viewMenu->addAction("Word Wrap", this, [this]() {
             if (auto *e = currentEditor()) {
                 e->setLineWrapMode(e->lineWrapMode() == QPlainTextEdit::NoWrap
                                        ? QPlainTextEdit::WidgetWidth
                                        : QPlainTextEdit::NoWrap);
             }
         });
+        auto *actZoomIn = viewMenu->addAction("A+", this, [this]() {
+            if (auto *e = currentEditor()) e->adjustZoom(1);
+        }, QKeySequence::ZoomIn);
+        auto *actZoomOut = viewMenu->addAction("A-", this, [this]() {
+            if (auto *e = currentEditor()) e->adjustZoom(-1);
+        }, QKeySequence::ZoomOut);
 
         auto *tb = addToolBar("Main");
         tb->setMovable(false);
+        tb->addAction(actFiles);
         tb->addAction(actNew);
         tb->addAction(actOpen);
         tb->addAction(actOpenDir);
         tb->addAction(actSave);
+        tb->addSeparator();
+        tb->addAction(actUndo);
+        tb->addAction(actRedo);
+        tb->addAction(actFind);
+        tb->addSeparator();
+        tb->addAction(actZoomOut);
+        tb->addAction(actZoomIn);
     }
 
     CodeEditor *createEditorTab(const QString &title, const QString &path = QString()) {
@@ -435,7 +619,7 @@ private:
             int i = m_tabs->indexOf(ed);
             if (i < 0) return;
             QString base = ed->filePath.isEmpty() ? "Untitled" : QFileInfo(ed->filePath).fileName();
-            m_tabs->setTabText(i, modified ? base + " *" : base);
+            m_tabs->setTabText(i, modified ? "● " + base : base);
         });
         return ed;
     }
@@ -443,9 +627,10 @@ private:
     bool maybeSave(int idx) {
         auto *ed = editorAt(idx);
         if (!ed || !ed->document()->isModified()) return true;
+        QString label = m_tabs->tabText(idx).remove("● ");
         auto ret = QMessageBox::warning(
             this, "Unsaved Changes",
-            QStringLiteral("Save changes to \"%1\"?").arg(m_tabs->tabText(idx).remove(" *")),
+            QStringLiteral("Save changes to \"%1\"?").arg(label),
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
         if (ret == QMessageBox::Save) {
             m_tabs->setCurrentIndex(idx);
@@ -456,15 +641,16 @@ private:
 
     void newFile() {
         createEditorTab("Untitled");
+        updateStatusBar();
     }
 
     void openFile() {
-        QString path = QFileDialog::getOpenFileName(this, "Open File");
+        QString path = QFileDialog::getOpenFileName(this, "Open File", defaultBrowseDir());
         if (!path.isEmpty()) openFilePath(path);
     }
 
     void openFolder() {
-        QString dir = QFileDialog::getExistingDirectory(this, "Open Folder", QDir::homePath());
+        QString dir = QFileDialog::getExistingDirectory(this, "Open Folder", defaultBrowseDir());
         if (!dir.isEmpty()) {
             m_treeView->setRootIndex(m_fsModel->index(dir));
             m_explorerDock->show();
@@ -484,6 +670,7 @@ private:
             return;
         }
         QTextStream in(&f);
+        in.setEncoding(QStringConverter::Utf8);
         auto *ed = createEditorTab(QFileInfo(path).fileName(), path);
         ed->setPlainText(in.readAll());
         ed->document()->setModified(false);
@@ -500,7 +687,8 @@ private:
     bool saveFileAs() {
         auto *ed = currentEditor();
         if (!ed) return false;
-        QString path = QFileDialog::getSaveFileName(this, "Save File As", ed->filePath);
+        QString start = ed->filePath.isEmpty() ? defaultBrowseDir() : ed->filePath;
+        QString path = QFileDialog::getSaveFileName(this, "Save File As", start);
         if (path.isEmpty()) return false;
         return writeToFile(ed, path);
     }
@@ -512,22 +700,34 @@ private:
             return false;
         }
         QTextStream out(&f);
+        out.setEncoding(QStringConverter::Utf8);
         out << ed->toPlainText();
         ed->filePath = path;
         ed->highlighter()->setExtension(QFileInfo(path).suffix());
         ed->document()->setModified(false);
-        m_tabs->setTabText(m_tabs->indexOf(ed), QFileInfo(path).fileName());
+        int idx = m_tabs->indexOf(ed);
+        if (idx >= 0) m_tabs->setTabText(idx, QFileInfo(path).fileName());
         updateStatusBar();
         return true;
     }
 
     void closeTab(int idx) {
-        if (idx < 0) return;
+        if (idx < 0 || idx >= m_tabs->count()) return;
         if (!maybeSave(idx)) return;
         QWidget *w = m_tabs->widget(idx);
+        if (w) {
+            disconnect(w, nullptr, this, nullptr);
+            if (auto *ed = static_cast<CodeEditor *>(w)) {
+                disconnect(ed->document(), nullptr, this, nullptr);
+            }
+        }
         m_tabs->removeTab(idx);
-        delete w;
-        if (m_tabs->count() == 0) newFile();
+        if (w) w->deleteLater();
+        if (m_tabs->count() == 0) {
+            newFile();
+        } else {
+            updateStatusBar();
+        }
     }
 
     void findNext() {
@@ -542,9 +742,10 @@ private:
 
     void replaceOne() {
         auto *ed = currentEditor();
-        if (!ed) return;
+        QString needle = m_findInput->text();
+        if (!ed || needle.isEmpty()) return;
         auto cur = ed->textCursor();
-        if (cur.hasSelection() && cur.selectedText() == m_findInput->text()) {
+        if (cur.hasSelection() && cur.selectedText() == needle) {
             cur.insertText(m_replaceInput->text());
         }
         findNext();
@@ -561,11 +762,15 @@ private:
 
     void updateStatusBar() {
         auto *ed = currentEditor();
-        if (!ed) return;
+        if (!ed) {
+            m_statusLabel->setText("");
+            return;
+        }
         auto cur = ed->textCursor();
-        QString path = ed->filePath.isEmpty() ? "Untitled" : ed->filePath;
-        m_statusLabel->setText(QStringLiteral("%1   |   Ln %2, Col %3   |   %4 chars")
-                                   .arg(path)
+        QString name = ed->filePath.isEmpty() ? "Untitled" : QFileInfo(ed->filePath).fileName();
+        QString lang = ed->highlighter()->extension().toUpper();
+        m_statusLabel->setText(QStringLiteral("%1  |  %2  |  Ln %3, Col %4  |  %5 chars")
+                                   .arg(name, lang)
                                    .arg(cur.blockNumber() + 1)
                                    .arg(cur.columnNumber() + 1)
                                    .arg(ed->document()->characterCount() - 1));
