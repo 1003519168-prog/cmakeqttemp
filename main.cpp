@@ -38,6 +38,22 @@
 #include <QVector>
 
 // ---------------------------------------------------------------------------
+// Helper: Pick JetBrains Mono if installed, otherwise best system monospace
+// ---------------------------------------------------------------------------
+static QFont makeTerminalFont(int pointSize) {
+    QFont font;
+    if (QFontDatabase::hasFamily("JetBrains Mono")) {
+        font = QFont("JetBrains Mono", pointSize);
+    } else {
+        font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        font.setPointSize(pointSize);
+    }
+    font.setStyleHint(QFont::Monospace);
+    font.setFixedPitch(true);
+    return font;
+}
+
+// ---------------------------------------------------------------------------
 // 1. Extension-Aware Multi-Language Syntax Highlighter (no Q_OBJECT)
 // ---------------------------------------------------------------------------
 class SimpleHighlighter : public QSyntaxHighlighter {
@@ -121,15 +137,16 @@ private:
     }
 
     void buildPalette() {
-        m_keywordFmt = makeFmt("#C678DD", true);
-        m_typeFmt    = makeFmt("#E5C07B");
-        m_stringFmt  = makeFmt("#98C379");
-        m_numberFmt  = makeFmt("#D19A66");
-        m_funcFmt    = makeFmt("#61AFEF");
-        m_preprocFmt = makeFmt("#56B6C2");
-        m_commentFmt = makeFmt("#5C6370", false, true);
-        m_tagFmt     = makeFmt("#E06C75");
-        m_headingFmt = makeFmt("#61AFEF", true);
+        // High-contrast terminal / phosphor palette
+        m_keywordFmt = makeFmt("#5AF78E", true);   // Terminal green
+        m_typeFmt    = makeFmt("#F3F99D");         // Soft yellow
+        m_stringFmt  = makeFmt("#9AEDFE");         // Cyan
+        m_numberFmt  = makeFmt("#FF9F43");         // Amber
+        m_funcFmt    = makeFmt("#57C7FF");         // Bright blue
+        m_preprocFmt = makeFmt("#FF6AC1");         // Magenta
+        m_commentFmt = makeFmt("#606F7B", false, true);
+        m_tagFmt     = makeFmt("#FF5C57");         // Red
+        m_headingFmt = makeFmt("#5AF78E", true);
     }
 
     void addKeywords(const QStringList &kws) {
@@ -233,7 +250,7 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 2. Code Editor: Line Numbers, Auto-Indent, Bracket Pairs, Android IME Fix
+// 2. Code Editor: Terminal Look, Line Numbers, Auto-Indent, Android Fixes
 // ---------------------------------------------------------------------------
 class CodeEditor : public QPlainTextEdit {
 public:
@@ -241,20 +258,31 @@ public:
         m_lineNumberArea = new LineNumberArea(this);
         m_highlighter = new SimpleHighlighter(document());
 
-        QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
 #ifdef Q_OS_ANDROID
-        font.setPointSize(12);
+        setFont(makeTerminalFont(12));
         setInputMethodHints(Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase | Qt::ImhMultiLine);
 #else
-        font.setPointSize(11);
+        setFont(makeTerminalFont(11));
 #endif
-        setFont(font);
         updateTabStop();
         setLineWrapMode(QPlainTextEdit::NoWrap);
+        setFrameShape(QFrame::NoFrame);
 
         connect(this, &CodeEditor::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
         connect(this, &CodeEditor::updateRequest, this, &CodeEditor::updateLineNumberArea);
         connect(this, &CodeEditor::cursorPositionChanged, this, &CodeEditor::highlightCurrentLine);
+
+#ifdef Q_OS_ANDROID
+        // Force Qt 6 Android backing store to flush frames on every edit/cursor move
+        connect(this, &QPlainTextEdit::textChanged, this, [this]() {
+            viewport()->update();
+            m_lineNumberArea->update();
+        });
+        connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this]() {
+            viewport()->update();
+            m_lineNumberArea->update();
+        });
+#endif
 
         updateLineNumberAreaWidth(0);
         highlightCurrentLine();
@@ -268,6 +296,7 @@ public:
         updateTabStop();
         updateLineNumberAreaWidth(0);
         m_lineNumberArea->update();
+        viewport()->update();
     }
 
     int lineNumberAreaWidth() const {
@@ -279,7 +308,8 @@ public:
 
     void lineNumberAreaPaintEvent(QPaintEvent *event) {
         QPainter painter(m_lineNumberArea);
-        painter.fillRect(event->rect(), QColor("#21252B"));
+        painter.fillRect(event->rect(), QColor("#0A0D10"));
+        painter.setFont(font());
 
         QTextBlock block = firstVisibleBlock();
         int blockNumber = block.blockNumber();
@@ -290,7 +320,7 @@ public:
         while (block.isValid() && top <= event->rect().bottom()) {
             if (block.isVisible() && bottom >= event->rect().top()) {
                 QString number = QString::number(blockNumber + 1);
-                painter.setPen(blockNumber == currentBlock ? QColor("#ABB2BF") : QColor("#4B5263"));
+                painter.setPen(blockNumber == currentBlock ? QColor("#5AF78E") : QColor("#3B4552"));
                 painter.drawText(0, top, m_lineNumberArea->width() - 6,
                                  fontMetrics().height(), Qt::AlignRight, number);
             }
@@ -363,7 +393,7 @@ private:
         QList<QTextEdit::ExtraSelection> extraSelections;
         if (!isReadOnly()) {
             QTextEdit::ExtraSelection selection;
-            selection.format.setBackground(QColor("#2C313A"));
+            selection.format.setBackground(QColor("#14191F"));
             selection.format.setProperty(QTextFormat::FullWidthSelection, true);
             selection.cursor = textCursor();
             selection.cursor.clearSelection();
@@ -397,14 +427,14 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 3. Main Window (QuickEdit / Acode Clone, no Q_OBJECT)
+// 3. Main Window (Terminal-Styled QuickEdit Clone, no Q_OBJECT)
 // ---------------------------------------------------------------------------
 class QuickEditWindow : public QMainWindow {
 public:
     QuickEditWindow() {
-        setWindowTitle("QuickEdit Qt");
+        setWindowTitle("quickedit@qt:~$");
         resize(1120, 740);
-        applyDarkTheme();
+        applyTerminalTheme();
 
         auto *central = new QWidget(this);
         auto *mainLayout = new QVBoxLayout(central);
@@ -425,14 +455,14 @@ public:
         auto *findLayout = new QHBoxLayout(m_findBar);
         findLayout->setContentsMargins(6, 4, 6, 4);
         m_findInput = new QLineEdit(m_findBar);
-        m_findInput->setPlaceholderText("Find...");
+        m_findInput->setPlaceholderText("/find...");
         m_replaceInput = new QLineEdit(m_findBar);
-        m_replaceInput->setPlaceholderText("Replace...");
-        auto *btnFindNext = new QPushButton("Next", m_findBar);
-        auto *btnReplace = new QPushButton("Replace", m_findBar);
-        auto *btnReplaceAll = new QPushButton("All", m_findBar);
-        auto *btnCloseFind = new QPushButton("✕", m_findBar);
-        btnCloseFind->setFixedWidth(34);
+        m_replaceInput->setPlaceholderText(":replace...");
+        auto *btnFindNext = new QPushButton("[next]", m_findBar);
+        auto *btnReplace = new QPushButton("[repl]", m_findBar);
+        auto *btnReplaceAll = new QPushButton("[all]", m_findBar);
+        auto *btnCloseFind = new QPushButton("[x]", m_findBar);
+        btnCloseFind->setFixedWidth(42);
 
         findLayout->addWidget(m_findInput);
         findLayout->addWidget(m_replaceInput);
@@ -454,7 +484,7 @@ public:
         setupFileExplorer();
         setupMenusAndToolbar();
 
-        m_statusLabel = new QLabel("Ln 1, Col 1", this);
+        m_statusLabel = new QLabel("LN 1 | COL 1", this);
         statusBar()->addPermanentWidget(m_statusLabel);
 
         newFile();
@@ -502,33 +532,134 @@ private:
         return docs.isEmpty() ? QDir::homePath() : docs;
     }
 
-    void applyDarkTheme() {
+    void applyTerminalTheme() {
         setStyleSheet(R"(
-            QMainWindow, QWidget { background: #282C34; color: #ABB2BF; }
-            QPlainTextEdit { background: #282C34; color: #ABB2BF; border: none; selection-background-color: #3E4451; }
-            QMenuBar, QToolBar { background: #21252B; border-bottom: 1px solid #181A1F; spacing: 4px; padding: 1px; }
-            QToolButton { padding: 4px 8px; border-radius: 4px; color: #E5E9F0; }
-            QToolButton:hover { background: #3E4451; }
-            QMenuBar::item:selected, QMenu::item:selected { background: #3E4451; }
-            QMenu { background: #21252B; border: 1px solid #181A1F; }
-            QTabBar::tab { background: #21252B; color: #7F848E; padding: 6px 12px; border-right: 1px solid #181A1F; }
-            QTabBar::tab:selected { background: #282C34; color: #E5E9F0; border-top: 2px solid #61AFEF; }
-            QTreeView { background: #21252B; border: none; }
-            QTreeView::item { padding: 4px; }
-            QTreeView::item:selected { background: #323842; color: #FFFFFF; }
-            QLineEdit { background: #1B1D23; color: #ABB2BF; border: 1px solid #3E4451; padding: 5px; border-radius: 4px; }
-            QPushButton { background: #3E4451; color: #E5E9F0; border: none; padding: 5px 10px; border-radius: 4px; }
-            QPushButton:hover { background: #4B5263; }
-            QStatusBar { background: #21252B; color: #9DA5B4; border-top: 1px solid #181A1F; }
-            QScrollBar:vertical { background: #21252B; width: 10px; margin: 0; }
-            QScrollBar::handle:vertical { background: #4B5263; min-height: 28px; border-radius: 5px; }
-            QScrollBar:horizontal { background: #21252B; height: 10px; margin: 0; }
-            QScrollBar::handle:horizontal { background: #4B5263; min-width: 28px; border-radius: 5px; }
+            * {
+                font-family: "JetBrains Mono", monospace;
+            }
+            QMainWindow, QWidget {
+                background: #0D1117;
+                color: #D8DEE9;
+            }
+            QPlainTextEdit {
+                background: #0D1117;
+                color: #E6EDF3;
+                border: none;
+                selection-background-color: #1F3A2E;
+                selection-color: #5AF78E;
+            }
+            QMenuBar, QToolBar {
+                background: #090C10;
+                border-bottom: 1px solid #1F2630;
+                spacing: 2px;
+                padding: 2px;
+            }
+            QMenuBar::item {
+                padding: 4px 8px;
+                color: #8B949E;
+            }
+            QMenuBar::item:selected, QMenu::item:selected {
+                background: #14191F;
+                color: #5AF78E;
+            }
+            QMenu {
+                background: #090C10;
+                border: 1px solid #1F2630;
+            }
+            QToolButton {
+                padding: 4px 8px;
+                color: #8B949E;
+                border: 1px solid transparent;
+                border-radius: 2px;
+            }
+            QToolButton:hover {
+                background: #14191F;
+                color: #5AF78E;
+                border: 1px solid #2A3441;
+            }
+            QTabBar::tab {
+                background: #090C10;
+                color: #6E7681;
+                padding: 6px 14px;
+                border-right: 1px solid #1F2630;
+                border-top: 2px solid transparent;
+            }
+            QTabBar::tab:selected {
+                background: #0D1117;
+                color: #5AF78E;
+                border-top: 2px solid #5AF78E;
+            }
+            QDockWidget::title {
+                background: #090C10;
+                color: #5AF78E;
+                padding: 4px 8px;
+                border-bottom: 1px solid #1F2630;
+            }
+            QTreeView {
+                background: #090C10;
+                border: none;
+                border-right: 1px solid #1F2630;
+            }
+            QTreeView::item {
+                padding: 4px;
+                color: #8B949E;
+            }
+            QTreeView::item:selected {
+                background: #14191F;
+                color: #5AF78E;
+            }
+            QLineEdit {
+                background: #090C10;
+                color: #5AF78E;
+                border: 1px solid #2A3441;
+                padding: 4px 6px;
+                border-radius: 2px;
+            }
+            QLineEdit:focus {
+                border: 1px solid #5AF78E;
+            }
+            QPushButton {
+                background: #090C10;
+                color: #5AF78E;
+                border: 1px solid #2A3441;
+                padding: 4px 8px;
+                border-radius: 2px;
+            }
+            QPushButton:hover {
+                background: #14191F;
+                border: 1px solid #5AF78E;
+            }
+            QStatusBar {
+                background: #090C10;
+                color: #5AF78E;
+                border-top: 1px solid #1F2630;
+            }
+            QScrollBar:vertical {
+                background: #090C10;
+                width: 8px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #2A3441;
+                min-height: 28px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: #5AF78E;
+            }
+            QScrollBar:horizontal {
+                background: #090C10;
+                height: 8px;
+                margin: 0;
+            }
+            QScrollBar::handle:horizontal {
+                background: #2A3441;
+                min-width: 28px;
+            }
         )");
     }
 
     void setupFileExplorer() {
-        m_explorerDock = new QDockWidget("Files", this);
+        m_explorerDock = new QDockWidget("[files]", this);
         m_explorerDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
 
         m_fsModel = new QFileSystemModel(this);
@@ -544,7 +675,12 @@ private:
 
         connect(m_treeView, &QTreeView::clicked, this, [this](const QModelIndex &idx) {
             QString path = m_fsModel->filePath(idx);
-            if (QFileInfo(path).isFile()) openFilePath(path);
+            if (QFileInfo(path).isFile()) {
+                openFilePath(path);
+#ifdef Q_OS_ANDROID
+                m_explorerDock->hide();
+#endif
+            }
         });
 
         m_explorerDock->setWidget(m_treeView);
@@ -552,46 +688,46 @@ private:
     }
 
     void setupMenusAndToolbar() {
-        auto *fileMenu = menuBar()->addMenu("&File");
+        auto *fileMenu = menuBar()->addMenu("&file");
 
-        auto *actNew = fileMenu->addAction("New");
+        auto *actNew = fileMenu->addAction("new");
         actNew->setShortcut(QKeySequence::New);
         connect(actNew, &QAction::triggered, this, &QuickEditWindow::newFile);
 
-        auto *actOpen = fileMenu->addAction("Open");
+        auto *actOpen = fileMenu->addAction("open");
         actOpen->setShortcut(QKeySequence::Open);
         connect(actOpen, &QAction::triggered, this, &QuickEditWindow::openFile);
 
-        auto *actOpenDir = fileMenu->addAction("Folder");
+        auto *actOpenDir = fileMenu->addAction("dir");
         connect(actOpenDir, &QAction::triggered, this, &QuickEditWindow::openFolder);
 
-        auto *actSave = fileMenu->addAction("Save");
+        auto *actSave = fileMenu->addAction("save");
         actSave->setShortcut(QKeySequence::Save);
         connect(actSave, &QAction::triggered, this, &QuickEditWindow::saveFile);
 
-        auto *actSaveAs = fileMenu->addAction("Save As...");
+        auto *actSaveAs = fileMenu->addAction("save_as");
         actSaveAs->setShortcut(QKeySequence::SaveAs);
         connect(actSaveAs, &QAction::triggered, this, &QuickEditWindow::saveFileAs);
 
-        auto *actCloseTab = fileMenu->addAction("Close Tab");
+        auto *actCloseTab = fileMenu->addAction("close");
         actCloseTab->setShortcut(QKeySequence::Close);
         connect(actCloseTab, &QAction::triggered, this, [this]() { closeTab(m_tabs->currentIndex()); });
 
         fileMenu->addSeparator();
 
-        auto *actExit = fileMenu->addAction("Exit");
+        auto *actExit = fileMenu->addAction("exit");
         actExit->setShortcut(QKeySequence::Quit);
         connect(actExit, &QAction::triggered, this, &QWidget::close);
 
-        auto *editMenu = menuBar()->addMenu("&Edit");
+        auto *editMenu = menuBar()->addMenu("&edit");
 
-        auto *actUndo = editMenu->addAction("Undo");
+        auto *actUndo = editMenu->addAction("undo");
         actUndo->setShortcut(QKeySequence::Undo);
         connect(actUndo, &QAction::triggered, this, [this]() {
             if (auto *e = currentEditor()) e->undo();
         });
 
-        auto *actRedo = editMenu->addAction("Redo");
+        auto *actRedo = editMenu->addAction("redo");
         actRedo->setShortcut(QKeySequence::Redo);
         connect(actRedo, &QAction::triggered, this, [this]() {
             if (auto *e = currentEditor()) e->redo();
@@ -599,7 +735,7 @@ private:
 
         editMenu->addSeparator();
 
-        auto *actFind = editMenu->addAction("Find");
+        auto *actFind = editMenu->addAction("find");
         actFind->setShortcut(QKeySequence::Find);
         connect(actFind, &QAction::triggered, this, [this]() {
             m_findBar->show();
@@ -607,18 +743,19 @@ private:
             m_findInput->selectAll();
         });
 
-        auto *viewMenu = menuBar()->addMenu("&View");
+        auto *viewMenu = menuBar()->addMenu("&view");
 
         auto *actFiles = m_explorerDock->toggleViewAction();
-        actFiles->setText("Files");
+        actFiles->setText("files");
         viewMenu->addAction(actFiles);
 
-        auto *actWrap = viewMenu->addAction("Word Wrap");
+        auto *actWrap = viewMenu->addAction("wrap");
         connect(actWrap, &QAction::triggered, this, [this]() {
             if (auto *e = currentEditor()) {
                 e->setLineWrapMode(e->lineWrapMode() == QPlainTextEdit::NoWrap
                                        ? QPlainTextEdit::WidgetWidth
                                        : QPlainTextEdit::NoWrap);
+                e->viewport()->update();
             }
         });
 
@@ -662,8 +799,8 @@ private:
         connect(ed->document(), &QTextDocument::modificationChanged, this, [this, ed](bool modified) {
             int i = m_tabs->indexOf(ed);
             if (i < 0) return;
-            QString base = ed->filePath.isEmpty() ? "Untitled" : QFileInfo(ed->filePath).fileName();
-            m_tabs->setTabText(i, modified ? "● " + base : base);
+            QString base = ed->filePath.isEmpty() ? "untitled" : QFileInfo(ed->filePath).fileName();
+            m_tabs->setTabText(i, modified ? "* " + base : base);
         });
         return ed;
     }
@@ -671,7 +808,7 @@ private:
     bool maybeSave(int idx) {
         auto *ed = editorAt(idx);
         if (!ed || !ed->document()->isModified()) return true;
-        QString label = ed->filePath.isEmpty() ? "Untitled" : QFileInfo(ed->filePath).fileName();
+        QString label = ed->filePath.isEmpty() ? "untitled" : QFileInfo(ed->filePath).fileName();
         auto ret = QMessageBox::warning(
             this, "Unsaved Changes",
             QStringLiteral("Save changes to \"%1\"?").arg(label),
@@ -684,7 +821,8 @@ private:
     }
 
     void newFile() {
-        createEditorTab("Untitled");
+        auto *ed = createEditorTab("untitled");
+        ed->setFocus();
         updateStatusBar();
     }
 
@@ -705,6 +843,7 @@ private:
         for (int i = 0; i < m_tabs->count(); ++i) {
             if (auto *e = editorAt(i); e && e->filePath == path) {
                 m_tabs->setCurrentIndex(i);
+                e->setFocus();
                 return;
             }
         }
@@ -718,6 +857,8 @@ private:
         auto *ed = createEditorTab(QFileInfo(path).fileName(), path);
         ed->setPlainText(in.readAll());
         ed->document()->setModified(false);
+        ed->setFocus();
+        ed->viewport()->update();
         updateStatusBar();
     }
 
@@ -771,6 +912,10 @@ private:
             newFile();
         } else {
             updateStatusBar();
+            if (auto *ed = currentEditor()) {
+                ed->setFocus();
+                ed->viewport()->update();
+            }
         }
     }
 
@@ -782,6 +927,7 @@ private:
             ed->moveCursor(QTextCursor::Start);
             ed->find(needle);
         }
+        ed->viewport()->update();
     }
 
     void replaceOne() {
@@ -806,6 +952,7 @@ private:
             ed->textCursor().insertText(m_replaceInput->text());
         }
         cur.endEditBlock();
+        ed->viewport()->update();
     }
 
     void updateStatusBar() {
@@ -815,9 +962,9 @@ private:
             return;
         }
         auto cur = ed->textCursor();
-        QString name = ed->filePath.isEmpty() ? "Untitled" : QFileInfo(ed->filePath).fileName();
+        QString name = ed->filePath.isEmpty() ? "untitled" : QFileInfo(ed->filePath).fileName();
         QString lang = ed->highlighter()->extension().toUpper();
-        m_statusLabel->setText(QStringLiteral("%1  |  %2  |  Ln %3, Col %4  |  %5 chars")
+        m_statusLabel->setText(QStringLiteral("%1 | %2 | LN %3 | COL %4 | %5B")
                                    .arg(name, lang)
                                    .arg(cur.blockNumber() + 1)
                                    .arg(cur.columnNumber() + 1)
@@ -827,6 +974,7 @@ private:
 
 int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
+    app.setFont(makeTerminalFont(10));
     QuickEditWindow win;
     win.show();
     return app.exec();
